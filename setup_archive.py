@@ -1,79 +1,204 @@
-"""Download three public GGUF files and verify publisher LFS SHA-256."""
-import hashlib, json, os, pathlib, shutil, sys, time, urllib.request, urllib.parse
+"""Reliable, resumable downloader for the selected public GGUF archive."""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+import time
 
 ROOT = pathlib.Path(__file__).resolve().parent
+MODEL_DIR = ROOT / "models"
+DOCS_DIR = ROOT / "docs"
+MANIFEST_PATH = ROOT / "manifest.json"
+
+# Deliberate size ladder: same base family, three practical memory tiers.
+# Files and repository IDs were checked against the live Hugging Face file listings.
 MODELS = [
-("tensorblock/Qwen2.5-32B-Instruct-abliterated-GGUF", "Qwen2.5-32B-Instruct-abliterated-Q4_K_M.gguf"),
-("stokemctoke/Qwen2.5-14B-Instruct-abliterated-GGUF", "Qwen2.5-14B-Instruct-abliterated-Q4_K_M.gguf"),
-("tensorblock/Qwen2.5-7B-Instruct-abliterated-v2-GGUF", "Qwen2.5-7B-Instruct-abliterated-v2-Q4_K_M.gguf"),
+    {
+        "label": "Qwen2.5 32B Instruct Abliterated — flagship",
+        "repo": "mradermacher/Qwen2.5-32B-Instruct-abliterated-GGUF",
+        "file": "Qwen2.5-32B-Instruct-abliterated.Q4_K_M.gguf",
+        "purpose": "Highest-capacity model in this archive; Q4_K_M is the recommended balanced quantization.",
+    },
+    {
+        "label": "Qwen2.5 14B Instruct Abliterated — middle tier",
+        "repo": "mradermacher/Qwen2.5-14B-Instruct-abliterated-GGUF",
+        "file": "Qwen2.5-14B-Instruct-abliterated.Q4_K_M.gguf",
+        "purpose": "Smaller general-purpose alternative when the 32B model is too demanding.",
+    },
+    {
+        "label": "Qwen2.5 7B Instruct Abliterated — lightweight tier",
+        "repo": "mradermacher/Qwen2.5-7B-Instruct-abliterated-GGUF",
+        "file": "Qwen2.5-7B-Instruct-abliterated.Q4_K_M.gguf",
+        "purpose": "Smallest and easiest model in this set to run on modest hardware.",
+    },
 ]
-API = "https://huggingface.co/api/models/"
-BASE = "https://huggingface.co/"
-def get(url):
-    return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent":"portable-ai-archive/1.0"}), timeout=60)
-def metadata(repo, name):
-    with get(API+repo) as r: revision=json.load(r)["sha"]
-    with get(API+repo+"/tree/"+revision) as r: entries=json.load(r)
-    entry=next(x for x in entries if x["path"]==name)
-    return revision, entry["size"], entry["lfs"]["oid"]
-def digest(path):
-    h=hashlib.sha256()
-    with open(path,"rb") as f:
-        for b in iter(lambda:f.read(4*1024*1024),b""): h.update(b)
-    return h.hexdigest()
-def download(repo,name,revision,size,sha):
-    dest=ROOT/"models"/name
-    part=dest.with_suffix(".gguf.part")
-    if dest.exists() and dest.stat().st_size==size and digest(dest)==sha:
-        print("Already verified:",name); return dest
-    if dest.exists(): raise RuntimeError("Existing file failed verification; move it aside: "+str(dest))
-    offset=part.stat().st_size if part.exists() else 0
-    if offset>=size:
-        if offset==size and digest(part)==sha:
-            os.replace(part,dest); return dest
-        part.unlink(); offset=0
-    url=BASE+repo+"/resolve/"+revision+"/"+urllib.parse.quote(name)
-    headers={"User-Agent":"portable-ai-archive/1.0"}
-    if offset: headers["Range"]="bytes=%d-"%offset
-    with urllib.request.urlopen(urllib.request.Request(url,headers=headers),timeout=120) as r:
-        if offset and (r.status!=206 or not r.headers.get("Content-Range","").startswith("bytes %d-"%offset)):
-            raise RuntimeError("Server did not honor resume request; partial file retained.")
-        with open(part,"ab") as f:
-            while True:
-                block=r.read(4*1024*1024)
-                if not block: break
-                f.write(block); offset+=len(block)
-                print("\r%s: %.1f%%"%(name,100*offset/size),end="",flush=True)
-    print()
-    if part.stat().st_size!=size or digest(part)!=sha:
-        raise RuntimeError("Size or SHA-256 mismatch; partial file retained: "+str(part))
-    os.replace(part,dest)
-    return dest
+
+def ensure_dependency():
+    if importlib.util.find_spec("huggingface_hub") is None:
+        print("Installing the official Hugging Face download library...")
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "--upgrade", "huggingface_hub"])
+    from huggingface_hub import HfApi, hf_hub_download
+    return HfApi(), hf_hub_download
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+def lfs_sha256(sibling):
+    value = getattr(sibling, "lfs", None)
+    if isinstance(value, dict):
+        return value.get("sha256") or value.get("oid")
+    if value is not None:
+        return getattr(value, "sha256", None) or getattr(value, "oid", None)
+    return None
+
+def write_manifest(entries):
+    temporary = MANIFEST_PATH.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps({
+        "generated_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "download_client": "huggingface_hub",
+        "models": entries,
+    }, indent=2), encoding="utf-8")
+    os.replace(temporary, MANIFEST_PATH)
+
 def main():
-    (ROOT/"models").mkdir(exist_ok=True)
-    (ROOT/"docs").mkdir(exist_ok=True)
-    specs=[(repo,name,*metadata(repo,name)) for repo,name in MODELS]
-    total=sum(s[3] for s in specs)
-    # Space for remaining downloads plus 5 GB, accounting for already downloaded files.
-    needed=5_000_000_000
-    for repo,name,rev,size,sha in specs:
-        dest=ROOT/"models"/name
-        part=dest.with_suffix(".gguf.part")
-        if not dest.exists(): needed+=max(0,size-(part.stat().st_size if part.exists() else 0))
-    free=shutil.disk_usage(ROOT).free
-    print("Model total: %.2f GB; free: %.2f GB; required including reserve: %.2f GB"%(total/1e9,free/1e9,needed/1e9))
-    if free<needed: raise RuntimeError("Not enough free space. Use an SD card with more capacity.")
-    manifest=[]
-    for repo,name,rev,size,sha in specs:
-        print("Downloading",name)
-        download(repo,name,rev,size,sha)
-        manifest.append(dict(repository=repo,revision=rev,filename=name,bytes=size,sha256=sha,model_card=BASE+repo))
-        with get(BASE+repo+"/resolve/"+rev+"/README.md") as r:
-            (ROOT/"docs"/(name+".md")).write_bytes(r.read())
-        (ROOT/"manifest.json").write_text(json.dumps(manifest,indent=2),encoding="utf-8")
-    print("Done. All model weights verified. Open README.md for offline use.")
-if __name__=="__main__":
-    try: main()
-    except Exception as e:
-        print("Setup failed:",e,"\nRun again to retry.")
+    MODEL_DIR.mkdir(exist_ok=True)
+    DOCS_DIR.mkdir(exist_ok=True)
+    api, hf_hub_download = ensure_dependency()
+
+    print("\nPortable AI archive setup")
+    print("=========================")
+    print("Downloads go to:", MODEL_DIR)
+    print("The installer does not upload model weights to GitHub.")
+    print("A network connection is required for this step.\n")
+
+    # Resolve every repository and exact filename before starting large downloads.
+    resolved = []
+    for model in MODELS:
+        print("Checking:", model["label"])
+        info = api.model_info(model["repo"], files_metadata=True)
+        matches = [item for item in (info.siblings or []) if item.rfilename == model["file"]]
+        if not matches:
+            available = [item.rfilename for item in (info.siblings or []) if item.rfilename.lower().endswith(".gguf")]
+            raise RuntimeError(
+                "The configured file was not found in " + model["repo"] + ".\n"
+                "Expected: " + model["file"] + "\n"
+                "GGUF files currently listed: " + (", ".join(available[:20]) or "(none)")
+            )
+        sibling = matches[0]
+        size = getattr(sibling, "size", None)
+        if not size:
+            raise RuntimeError("Hugging Face did not report a file size for " + model["file"])
+        resolved.append({
+            **model,
+            "revision": info.sha,
+            "size": int(size),
+            "sha256": lfs_sha256(sibling),
+        })
+        print("  Found exact file; size: %.2f GB; revision: %s" % (size / 1_000_000_000, info.sha))
+
+    total_bytes = sum(item["size"] for item in resolved)
+    free_bytes = shutil.disk_usage(ROOT).free
+    # Leave 5 GB for filesystem overhead and user files.
+    required = total_bytes + 5_000_000_000
+    print("\nTotal model payload: %.2f GB" % (total_bytes / 1_000_000_000))
+    print("Free space on target drive: %.2f GB" % (free_bytes / 1_000_000_000))
+    if free_bytes < required:
+        raise RuntimeError(
+            "Not enough free space. Need approximately %.2f GB free, including a 5 GB reserve."
+            % (required / 1_000_000_000)
+        )
+
+    manifest_entries = []
+    for index, model in enumerate(resolved, 1):
+        destination = MODEL_DIR / model["file"]
+        print("\n[%d/%d] %s" % (index, len(resolved), model["label"]))
+        if destination.exists():
+            actual_size = destination.stat().st_size
+            if actual_size != model["size"]:
+                raise RuntimeError(
+                    "A file already exists but has the wrong size: " + str(destination) +
+                    "\nExpected %d bytes; found %d. Rename or remove that file, then run setup again."
+                    % (model["size"], actual_size)
+                )
+            if model["sha256"]:
+                print("  Checking SHA-256 of existing file...")
+                actual_hash = sha256_file(destination)
+                expected_hash = model["sha256"].split(":")[-1]
+                if actual_hash.lower() != expected_hash.lower():
+                    raise RuntimeError("Existing file failed SHA-256 verification: " + str(destination))
+            print("  Existing file has the expected size; keeping it.")
+        else:
+            print("  Downloading. This may take a long time; do not remove the SD card.")
+            hf_hub_download(
+                repo_id=model["repo"],
+                filename=model["file"],
+                revision=model["revision"],
+                local_dir=str(MODEL_DIR),
+            )
+            if not destination.exists() or destination.stat().st_size != model["size"]:
+                raise RuntimeError("Downloaded file did not pass the expected-size check: " + str(destination))
+            if model["sha256"]:
+                print("  Verifying SHA-256...")
+                actual_hash = sha256_file(destination)
+                expected_hash = model["sha256"].split(":")[-1]
+                if actual_hash.lower() != expected_hash.lower():
+                    raise RuntimeError("Downloaded file failed SHA-256 verification: " + str(destination))
+            print("  File passed available integrity checks.")
+
+        card_path = DOCS_DIR / (model["repo"].replace("/", "__") + "_README.md")
+        try:
+            hf_hub_download(
+                repo_id=model["repo"],
+                filename="README.md",
+                revision=model["revision"],
+                local_dir=str(DOCS_DIR / model["repo"].replace("/", "__")),
+            )
+            downloaded_card = DOCS_DIR / model["repo"].replace("/", "__") / "README.md"
+            if downloaded_card.exists():
+                shutil.copy2(downloaded_card, card_path)
+        except Exception as exc:
+            print("  Note: could not save model card locally:", exc)
+
+        manifest_entries.append({
+            "label": model["label"],
+            "purpose": model["purpose"],
+            "repository": model["repo"],
+            "revision": model["revision"],
+            "filename": model["file"],
+            "bytes": model["size"],
+            "sha256": model["sha256"],
+            "model_card": "https://huggingface.co/" + model["repo"],
+            "license": "Apache-2.0 (verify current upstream card before redistribution)",
+        })
+        write_manifest(manifest_entries)
+
+    print("\nSUCCESS: all three model files are present and passed the checks available from the Hub.")
+    print("Models folder:", MODEL_DIR)
+    print("Manifest:", MANIFEST_PATH)
+    print("\nImportant: this downloads model weights only. It does not install a chat app or guarantee")
+    print("your computer has enough RAM/VRAM to run the 32B or 14B model.")
+    print("See README.md for the next step.")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\nCancelled by user. Run setup_windows.bat again to resume.")
+        sys.exit(130)
+    except Exception as exc:
+        print("\nSETUP ERROR:", str(exc))
+        print("\nFull traceback:")
+        import traceback
+        traceback.print_exc()
+        print("\nNo verified completed file is deleted. Correct the reported issue and run setup again.")
         sys.exit(1)
