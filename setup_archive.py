@@ -56,9 +56,15 @@ def sha256_file(path):
 def lfs_sha256(sibling):
     value = getattr(sibling, "lfs", None)
     if isinstance(value, dict):
-        return value.get("sha256") or value.get("oid")
-    if value is not None:
-        return getattr(value, "sha256", None) or getattr(value, "oid", None)
+        candidate = value.get("sha256") or value.get("oid")
+    elif value is not None:
+        candidate = getattr(value, "sha256", None) or getattr(value, "oid", None)
+    else:
+        candidate = None
+    if candidate:
+        candidate = str(candidate).split(":")[-1]
+        if len(candidate) == 64 and all(ch in "0123456789abcdefABCDEF" for ch in candidate):
+            return candidate
     return None
 
 def write_manifest(entries):
@@ -107,9 +113,13 @@ def main():
         print("  Found exact file; size: %.2f GB; revision: %s" % (size / 1_000_000_000, info.sha))
 
     total_bytes = sum(item["size"] for item in resolved)
+    remaining_bytes = sum(
+        item["size"] for item in resolved
+        if not (MODEL_DIR / item["file"]).exists()
+    )
     free_bytes = shutil.disk_usage(ROOT).free
-    # Leave 5 GB for filesystem overhead and user files.
-    required = total_bytes + 5_000_000_000
+    # Leave 5 GB for filesystem overhead and user files; don't count completed files twice.
+    required = remaining_bytes + 5_000_000_000
     print("\nTotal model payload: %.2f GB" % (total_bytes / 1_000_000_000))
     print("Free space on target drive: %.2f GB" % (free_bytes / 1_000_000_000))
     if free_bytes < required:
