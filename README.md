@@ -1,32 +1,16 @@
-# Portable AI model archive
+# Portable offline AI archive
 
-This public repository contains archive tools and documentation, not model weights. Download the repository ZIP and extract it onto an exFAT SD card. Install Python 3.9+ to use the scripts. Never redistribute model weights without checking their licenses.
+This repository contains an installer, not the model weights. Extract the ZIP directly to an **exFAT** SD card (FAT32 cannot hold these files). Keep at least 5 GB extra free. Use a second drive as a backup.
 
-## Storage plan (58 GB, estimates)
-- 27B Q4: 16.6 GB
-- 14B Q4: 9 GB
-- Two 8B Q4: 10 GB
-- Future model: 9 GB
-- Documentation: 2 GB
-- Free: 11.4 GB
+## One-file setup
 
-## Download models
-1. Choose a GGUF Q4_K_M file from a trusted model repository on Hugging Face.
-2. Copy the direct download URL and exact filename.
-3. Open a terminal in this extracted directory.
-4. Run `python download_models.py "URL" "model.gguf" --reserve-gb 10`.
-5. Compare the file checksum with a trusted publisher checksum where available.
+1. Download [the repository ZIP](https://github.com/bob235368-ux/models/archive/refs/heads/main.zip) and extract it to your SD card.
+2. Install Python 3.9 or newer from https://www.python.org/downloads/ if not already installed.
+3. On Windows, double-click `setup_windows.bat`. On macOS/Linux run `sh setup_mac_linux.sh` in Terminal.
+4. Wait for all downloads and SHA-256 verification to finish. Run the same file again to resume an interrupted download.
 
-The downloader supports direct public HTTPS files with a known size. It does not support authentication or resuming downloads. For gated models use the provider's official downloader.
+The installer downloads three Q4_K_M GGUF files (about 32 GB total): Qwen2.5 32B, 14B and 7B abliterated versions. It obtains the current publisher revision, file size and LFS SHA-256 from Hugging Face, downloads that pinned revision, verifies the bytes, and saves model cards and a manifest. The hashes prove consistency with the selected publisher's metadata, not that the publisher is trustworthy. The selection replaces earlier unverified model recommendations. Check the linked model cards and licenses before redistribution.
 
-## Verify files
-Run `python verify_archive.py models/model.gguf` to record a SHA-256 checksum. Run `python verify_archive.py --check` later to detect changes. A locally recorded checksum does not prove authenticity.
+## Offline use
 
-## Run models
-Install LM Studio and use its local model import feature to select a GGUF file, or install llama.cpp and consult its current CLI documentation. A typical command is `llama-cli -m models/model.gguf -p "Hello"`. RAM requirements exceed the file size, particularly with long context. Consult each model card for chat templates and hardware requirements.
-
-## Preservation
-Record the exact repository, revision, filename, license, model card and checksum in manifest.json. Keep a second copy on another drive. FAT32 cannot store files larger than 4 GiB; exFAT is generally appropriate. This repository is public: do not put secrets or restricted weights here.
-
-## Limitations
-This is a starter archive system, not a preloaded model collection. Model selection and licensing have not been independently verified. Scripts have not been tested on your hardware.
+Once complete, no internet is needed to access the files. Install a compatible runtime separately (e.g. LM Studio or llama.cpp) before going offline. Import the GGUF files from the models folder. A large model needs substantial RAM and may not run on your computer; storage capacity alone does not determine compatibility. This installer does not install a runtime. Do not eject the card during downloads.
