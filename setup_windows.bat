@@ -1,7 +1,23 @@
 @echo off
+setlocal
 cd /d "%~dp0"
-where py >nul 2>nul
-if %errorlevel%==0 (py -3 setup_archive.py) else (python setup_archive.py)
+echo Portable AI archive setup
+echo =========================
+where python >nul 2>nul
+if errorlevel 1 (
+  echo Python was not found. Install Python 3.9+ from https://www.python.org/downloads/windows/
+  echo During installation, enable "Add python.exe to PATH".
+  pause
+  exit /b 1
+)
+python --version
+python -u setup_archive.py
+set "RESULT=%ERRORLEVEL%"
 echo.
-echo Setup exited with code %errorlevel%. See messages above.
+if "%RESULT%"=="0" (
+  echo Setup completed successfully.
+) else (
+  echo Setup failed with exit code %RESULT%. Read the error and traceback above.
+)
 pause
+exit /b %RESULT%
