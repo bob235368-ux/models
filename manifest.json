@@ -1,0 +1,4 @@
+{
+  "models": [],
+  "fields": ["repository_url", "revision", "filename", "license", "sha256"]
+}
