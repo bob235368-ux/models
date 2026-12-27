@@ -1,4 +1,8 @@
 models/*.gguf
 models/*.part
+models/.cache/
+docs/**/.cache/
 checksums/*.sha256
 __pycache__/
+manifest.json.tmp
+setup_log.txt
