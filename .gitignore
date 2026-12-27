@@ -1,0 +1,4 @@
+models/*.gguf
+models/*.part
+checksums/*.sha256
+__pycache__/
